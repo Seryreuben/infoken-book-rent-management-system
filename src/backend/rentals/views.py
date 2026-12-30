@@ -15,6 +15,7 @@ from .services import (
     approve_rental,
     cancel_rental,
     create_walk_in_rental,
+    get_dashboard_totals,
     get_rental_for_user,
     hand_over_rental,
     list_rentals,
@@ -122,3 +123,10 @@ class RentalReturnView(APIView):
             condition_note=serializer.validated_data["condition_note"],
         )
         return Response(RentalSerializer(rental).data)
+
+
+class DashboardView(APIView):
+    permission_classes = [IsLenderOrAdmin]
+
+    def get(self, request):
+        return Response(get_dashboard_totals())

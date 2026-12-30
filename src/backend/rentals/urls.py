@@ -11,4 +11,5 @@ urlpatterns = [
     path("rentals/<int:pk>/cancel/", views.RentalCancelView.as_view()),
     path("rentals/<int:pk>/hand-over/", views.RentalHandOverView.as_view()),
     path("rentals/<int:pk>/return/", views.RentalReturnView.as_view()),
+    path("dashboard/", views.DashboardView.as_view()),
 ]

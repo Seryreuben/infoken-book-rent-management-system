@@ -302,3 +302,28 @@ def expire_stale_rentals(now=None):
         rental.copy.save(update_fields=["status"])
         count += 1
     return count
+
+
+def get_dashboard_totals(today=None):
+    today = today or timezone.localdate()
+    pending_requests = Rental.objects.filter(status=RentalStatus.PENDING).count()
+    rented_books = Rental.objects.filter(status=RentalStatus.PICKED_UP).count()
+    overdue_rentals = Rental.objects.filter(
+        status=RentalStatus.PICKED_UP, due_date__lt=today
+    ).count()
+
+    billable = Rental.objects.filter(
+        status__in=[RentalStatus.APPROVED, RentalStatus.PICKED_UP, RentalStatus.RETURNED]
+    )
+    unpaid_total = ZERO
+    for rental in billable:
+        balance = calculate_rental_fees(rental, today=today)["balance"]
+        if balance > ZERO:
+            unpaid_total += balance
+
+    return {
+        "pending_requests": pending_requests,
+        "rented_books": rented_books,
+        "overdue_rentals": overdue_rentals,
+        "unpaid_total": str(_money(unpaid_total)),
+    }
