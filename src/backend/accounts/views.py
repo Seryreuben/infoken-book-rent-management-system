@@ -1,15 +1,33 @@
 from django.contrib.auth import authenticate
 from django.utils import timezone
-from rest_framework import generics
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from common.errors import ApiError
 
 from .models import Department
-from .serializers import DepartmentSerializer, RegisterSerializer, UserSerializer
+from .permissions import IsAdmin, IsLenderOrAdmin
+from .serializers import (
+    DepartmentSerializer,
+    RegisterSerializer,
+    StaffCreateSerializer,
+    StudentCreateSerializer,
+    StudentUpdateSerializer,
+    UserSerializer,
+)
+from .services import (
+    create_department,
+    create_staff,
+    create_student_at_desk,
+    get_student,
+    list_staff,
+    list_students,
+    reset_student_password,
+    update_student,
+)
 
 
 def check_temp_password(user):
@@ -70,9 +88,84 @@ class MeView(APIView):
         return Response(UserSerializer(request.user).data)
 
 
-class DepartmentListView(generics.ListAPIView):
-    authentication_classes = []
-    permission_classes = [AllowAny]
-    pagination_class = None
-    queryset = Department.objects.order_by("name")
-    serializer_class = DepartmentSerializer
+class DepartmentListView(APIView):
+    def get_authenticators(self):
+        if self.request and self.request.method == "GET":
+            return []
+        return super().get_authenticators()
+
+    def get_permissions(self):
+        if self.request.method == "POST":
+            return [IsAdmin()]
+        return [AllowAny()]
+
+    def get(self, request):
+        departments = Department.objects.order_by("name")
+        return Response(DepartmentSerializer(departments, many=True).data)
+
+    def post(self, request):
+        serializer = DepartmentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        department = create_department(serializer.validated_data["name"])
+        return Response(DepartmentSerializer(department).data, status=201)
+
+
+class StudentListCreateView(APIView):
+    permission_classes = [IsLenderOrAdmin]
+
+    def get(self, request):
+        paginator = api_settings.DEFAULT_PAGINATION_CLASS()
+        students = list_students(
+            search=request.query_params.get("search", ""),
+            account_status=request.query_params.get("account_status", ""),
+        )
+        page = paginator.paginate_queryset(students, request, view=self)
+        return paginator.get_paginated_response(UserSerializer(page, many=True).data)
+
+    def post(self, request):
+        serializer = StudentCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user, temp_password = create_student_at_desk(serializer.validated_data)
+        return Response(
+            {"user": UserSerializer(user).data, "temporary_password": temp_password},
+            status=201,
+        )
+
+
+class StudentDetailView(APIView):
+    permission_classes = [IsLenderOrAdmin]
+
+    def patch(self, request, pk):
+        student = get_student(pk)
+        serializer = StudentUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        updated = update_student(student, serializer.validated_data)
+        return Response(UserSerializer(updated).data)
+
+
+class StudentResetPasswordView(APIView):
+    permission_classes = [IsLenderOrAdmin]
+
+    def post(self, request, pk):
+        student = get_student(pk)
+        temp_password = reset_student_password(student)
+        return Response({"temporary_password": temp_password})
+
+
+class StaffListCreateView(APIView):
+    permission_classes = [IsAdmin]
+
+    def get(self, request):
+        paginator = api_settings.DEFAULT_PAGINATION_CLASS()
+        staff = list_staff()
+        page = paginator.paginate_queryset(staff, request, view=self)
+        return paginator.get_paginated_response(UserSerializer(page, many=True).data)
+
+    def post(self, request):
+        serializer = StaffCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user, temp_password = create_staff(serializer.validated_data)
+        return Response(
+            {"user": UserSerializer(user).data, "temporary_password": temp_password},
+            status=201,
+        )
