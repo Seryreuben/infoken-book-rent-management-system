@@ -5,9 +5,11 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from accounts.models import Role, User
+from accounts.models import AccountStatus, Role, User
 from books.models import Book, BookCopy, CopyStatus
 from common.errors import ApiError
+from notifications.models import NotificationType
+from notifications.services import create_notification
 
 from .models import OPEN_STATUSES, Rental, RentalSource, RentalStatus
 
@@ -128,6 +130,8 @@ def get_rental_for_user(rental_id, user):
 
 @transaction.atomic
 def request_rental(student, book_id, rental_days):
+    # Lock student row so concurrent requests cannot race past the 2-rental limit.
+    student = User.objects.select_for_update().get(pk=student.pk)
     check_student_can_rent(student)
     book = Book.objects.filter(pk=book_id).first()
     if book is None:
@@ -159,9 +163,11 @@ def request_rental(student, book_id, rental_days):
 
 @transaction.atomic
 def create_walk_in_rental(staff_user, student_id, copy_code, rental_days):
-    student = User.objects.filter(pk=student_id, role=Role.STUDENT).first()
+    student = User.objects.select_for_update().filter(pk=student_id, role=Role.STUDENT).first()
     if student is None:
         raise ApiError("NOT_FOUND", "Student not found.", 404)
+    if student.account_status != AccountStatus.ACTIVE:
+        raise ApiError("ACCOUNT_NOT_ACTIVE", "Student account is not active.", 403)
     check_student_can_rent(student)
 
     copy = BookCopy.objects.select_for_update().select_related("book").filter(
@@ -194,21 +200,40 @@ def create_walk_in_rental(staff_user, student_id, copy_code, rental_days):
 
 @transaction.atomic
 def approve_rental(rental_id, staff_user):
-    rental = Rental.objects.select_for_update().filter(pk=rental_id).first()
+    rental = (
+        Rental.objects.select_for_update()
+        .select_related("student", "book")
+        .filter(pk=rental_id)
+        .first()
+    )
     if rental is None:
         raise ApiError("NOT_FOUND", "Rental not found.", 404)
     if rental.status != RentalStatus.PENDING:
         raise ApiError("INVALID_STATUS", "Only pending rentals can be approved.", 409)
+    if rental.student.account_status != AccountStatus.ACTIVE:
+        raise ApiError("ACCOUNT_NOT_ACTIVE", "Student account is not active.", 403)
     rental.status = RentalStatus.APPROVED
     rental.approved_at = timezone.now()
     rental.handled_by = staff_user
     rental.save(update_fields=["status", "approved_at", "handled_by"])
+    create_notification(
+        user=rental.student,
+        notif_type=NotificationType.APPROVED,
+        message=f'Your request for "{rental.book.title}" was approved.',
+        rental=rental,
+        also_sms=True,
+    )
     return rental
 
 
 @transaction.atomic
 def reject_rental(rental_id, staff_user, reason=""):
-    rental = Rental.objects.select_for_update().select_related("copy").filter(pk=rental_id).first()
+    rental = (
+        Rental.objects.select_for_update()
+        .select_related("copy", "student", "book")
+        .filter(pk=rental_id)
+        .first()
+    )
     if rental is None:
         raise ApiError("NOT_FOUND", "Rental not found.", 404)
     if rental.status != RentalStatus.PENDING:
@@ -220,6 +245,14 @@ def reject_rental(rental_id, staff_user, reason=""):
 
     rental.copy.status = CopyStatus.AVAILABLE
     rental.copy.save(update_fields=["status"])
+    suffix = f" Reason: {reason}" if reason else ""
+    create_notification(
+        user=rental.student,
+        notif_type=NotificationType.REJECTED,
+        message=f'Your request for "{rental.book.title}" was rejected.{suffix}',
+        rental=rental,
+        also_sms=True,
+    )
     return rental
 
 
