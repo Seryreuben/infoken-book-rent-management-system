@@ -158,7 +158,8 @@ def test_tc06_student_calls_approve(client):
     assert res.json()["code"] == "FORBIDDEN"
 
 
-def test_tc07_same_webhook_arrives_twice(client):
+def test_tc07_same_webhook_arrives_twice(client, settings):
+    settings.DEBUG = True
     student = make_user("TC07-STU", Role.STUDENT)
     book, copy = make_book_with_copy("TC07-01")
     pickup = timezone.now() - timedelta(days=5)

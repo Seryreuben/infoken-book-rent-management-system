@@ -106,7 +106,8 @@ def test_cash_payment_updates_rental_balance_and_permissions(client):
     assert extra.json()["code"] == "NOTHING_TO_PAY"
 
 
-def test_online_payment_verify_and_idempotent_webhook(client):
+def test_online_payment_verify_and_idempotent_webhook(client, settings):
+    settings.DEBUG = True
     student = make_user("STU-P2", Role.STUDENT)
     other = make_user("STU-P3", Role.STUDENT)
     rental = make_picked_up_rental(student, days_ago=5)  # balance = 10.00

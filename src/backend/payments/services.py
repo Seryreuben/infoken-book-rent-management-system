@@ -5,13 +5,18 @@ import os
 import secrets
 import urllib.error
 import urllib.request
+from decimal import Decimal, InvalidOperation
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
 from accounts.models import Role
 from common.errors import ApiError
-from rentals.services import calculate_rental_fees, get_rental
+from notifications.models import NotificationType
+from notifications.services import create_notification
+from rentals.models import Rental
+from rentals.services import calculate_rental_fees
 
 from .models import Payment, PaymentMethod, PaymentStatus
 
@@ -30,8 +35,9 @@ def initialize_chapa_checkout(payment, user):
     return_url = f"{frontend_url}/payment-result?tx_ref={payment.tx_ref}"
 
     if not secret_key:
-        # Development fallback when CHAPA_SECRET_KEY is not configured.
-        return return_url
+        if settings.DEBUG:
+            return return_url
+        raise ApiError("PAYMENT_PROVIDER_ERROR", "Payment gateway is not configured.", 503)
 
     payload = {
         "amount": str(payment.amount),
@@ -58,30 +64,51 @@ def initialize_chapa_checkout(payment, user):
         raise ApiError("PAYMENT_PROVIDER_ERROR", "Could not reach payment provider.", 502)
 
 
-def verify_with_chapa(tx_ref):
-    """Confirm transaction status with Chapa. Returns 'SUCCESS' or 'FAILED'."""
+def _fetch_chapa_verify(tx_ref):
     secret_key = os.getenv("CHAPA_SECRET_KEY", "")
-    if not secret_key:
-        return PaymentStatus.SUCCESS
-
     req = urllib.request.Request(
         f"{CHAPA_VERIFY_URL}{tx_ref}",
         headers={"Authorization": f"Bearer {secret_key}"},
         method="GET",
     )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def verify_with_chapa(tx_ref, expected_amount=None):
+    """Confirm status, currency ('ETB'), and amount with Chapa."""
+    secret_key = os.getenv("CHAPA_SECRET_KEY", "")
+    if not secret_key:
+        if settings.DEBUG:
+            return PaymentStatus.SUCCESS
+        raise ApiError("PAYMENT_PROVIDER_ERROR", "Payment gateway is not configured.", 503)
+
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        provider_status = data.get("data", {}).get("status", "").lower()
-        return PaymentStatus.SUCCESS if provider_status == "success" else PaymentStatus.FAILED
+        response = _fetch_chapa_verify(tx_ref)
     except (urllib.error.URLError, ValueError):
         raise ApiError("PAYMENT_PROVIDER_ERROR", "Could not verify payment.", 502)
+
+    data = response.get("data") or {}
+    provider_status = str(data.get("status", "")).lower()
+    currency = str(data.get("currency", "")).upper()
+    if provider_status != "success" or currency != "ETB":
+        return PaymentStatus.FAILED
+
+    if expected_amount is not None:
+        try:
+            paid_amount = Decimal(str(data.get("amount", "")))
+        except (InvalidOperation, ValueError):
+            return PaymentStatus.FAILED
+        if paid_amount < Decimal(expected_amount):
+            return PaymentStatus.FAILED
+
+    return PaymentStatus.SUCCESS
 
 
 def verify_webhook_signature(raw_body, signature):
     secret = os.getenv("CHAPA_WEBHOOK_SECRET", "")
     if not secret:
-        return True
+        return bool(settings.DEBUG)
     if not signature:
         return False
     expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
@@ -90,7 +117,14 @@ def verify_webhook_signature(raw_body, signature):
 
 @transaction.atomic
 def create_online_payment(rental_id, user):
-    rental = get_rental(rental_id)
+    rental = (
+        Rental.objects.select_for_update()
+        .select_related("student", "book", "copy")
+        .filter(pk=rental_id)
+        .first()
+    )
+    if rental is None:
+        raise ApiError("NOT_FOUND", "Rental not found.", 404)
     if rental.student_id != user.id:
         raise ApiError("FORBIDDEN", "Only the rental owner can pay online.", 403)
     fees = calculate_rental_fees(rental)
@@ -110,11 +144,24 @@ def create_online_payment(rental_id, user):
 
 @transaction.atomic
 def record_cash_payment(rental_id, staff_user, amount):
-    rental = get_rental(rental_id)
+    rental = (
+        Rental.objects.select_for_update()
+        .select_related("student", "book", "copy")
+        .filter(pk=rental_id)
+        .first()
+    )
+    if rental is None:
+        raise ApiError("NOT_FOUND", "Rental not found.", 404)
     fees = calculate_rental_fees(rental)
     if fees["balance"] <= 0:
         raise ApiError("NOTHING_TO_PAY", "This rental has no balance due.", 409)
-    return Payment.objects.create(
+    if Decimal(amount) > fees["balance"]:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"Cash amount cannot exceed the balance ({fees['balance']}).",
+            400,
+        )
+    payment = Payment.objects.create(
         rental=rental,
         amount=amount,
         method=PaymentMethod.CASH,
@@ -123,11 +170,24 @@ def record_cash_payment(rental_id, staff_user, amount):
         paid_at=timezone.now(),
         received_by=staff_user,
     )
+    create_notification(
+        user=rental.student,
+        notif_type=NotificationType.PAYMENT,
+        message=f'Payment of {payment.amount:.2f} birr received for "{rental.book.title}".',
+        rental=rental,
+        also_sms=False,
+    )
+    return payment
 
 
 @transaction.atomic
 def confirm_payment_idempotent(tx_ref, verified_status):
-    payment = Payment.objects.select_for_update().filter(tx_ref=tx_ref).first()
+    payment = (
+        Payment.objects.select_for_update()
+        .select_related("rental__student", "rental__book")
+        .filter(tx_ref=tx_ref)
+        .first()
+    )
     if payment is None:
         raise ApiError("NOT_FOUND", "Payment not found.", 404)
     # Already finalized as SUCCESS -> never count twice
@@ -137,6 +197,17 @@ def confirm_payment_idempotent(tx_ref, verified_status):
     if verified_status == PaymentStatus.SUCCESS:
         payment.paid_at = timezone.now()
     payment.save(update_fields=["status", "paid_at"])
+    if verified_status == PaymentStatus.SUCCESS:
+        create_notification(
+            user=payment.rental.student,
+            notif_type=NotificationType.PAYMENT,
+            message=(
+                f"Payment of {payment.amount:.2f} birr confirmed for "
+                f'"{payment.rental.book.title}".'
+            ),
+            rental=payment.rental,
+            also_sms=False,
+        )
     return payment
 
 

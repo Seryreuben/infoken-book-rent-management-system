@@ -51,7 +51,7 @@ class PaymentVerifyView(APIView):
 
     def get(self, request, tx_ref):
         payment = get_payment_for_owner(tx_ref, request.user)
-        verified_status = verify_with_chapa(tx_ref)
+        verified_status = verify_with_chapa(tx_ref, expected_amount=payment.amount)
         updated = confirm_payment_idempotent(payment.tx_ref, verified_status)
         return Response(PaymentSerializer(updated).data)
 
@@ -71,6 +71,11 @@ class PaymentWebhookView(APIView):
         tx_ref = request.data.get("tx_ref")
         if not tx_ref:
             raise ApiError("VALIDATION_ERROR", "tx_ref is required.")
-        verified_status = verify_with_chapa(tx_ref)
+        from .models import Payment
+
+        payment = Payment.objects.filter(tx_ref=tx_ref).first()
+        if payment is None:
+            raise ApiError("NOT_FOUND", "Payment not found.", 404)
+        verified_status = verify_with_chapa(tx_ref, expected_amount=payment.amount)
         confirm_payment_idempotent(tx_ref, verified_status)
         return Response(status=200)
