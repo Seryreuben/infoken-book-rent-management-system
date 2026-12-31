@@ -62,6 +62,15 @@ def create_copy(book, data):
 
 
 def update_copy(copy, data):
+    if "status" in data and data["status"] != copy.status:
+        from rentals.models import OPEN_STATUSES
+
+        if copy.rentals.filter(status__in=OPEN_STATUSES).exists():
+            raise ApiError(
+                "INVALID_STATUS",
+                "Cannot change status of a copy with an open rental.",
+                409,
+            )
     for field, value in data.items():
         setattr(copy, field, value)
     copy.save()

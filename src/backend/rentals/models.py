@@ -56,6 +56,13 @@ class Rental(models.Model):
 
     class Meta:
         ordering = ["-requested_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["copy"],
+                condition=models.Q(status__in=OPEN_STATUSES),
+                name="unique_open_rental_per_copy",
+            )
+        ]
 
     def __str__(self):
         return f"Rental #{self.pk} ({self.status})"
