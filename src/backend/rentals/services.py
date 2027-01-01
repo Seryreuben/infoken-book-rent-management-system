@@ -27,7 +27,11 @@ def _money(value):
 def get_amount_paid(rental):
     if not hasattr(rental, "payments"):
         return ZERO
-    total = rental.payments.filter(status="SUCCESS").aggregate(total=Sum("amount"))["total"]
+    total = (
+        rental.payments.filter(status="SUCCESS", refund__isnull=True).aggregate(
+            total=Sum("amount")
+        )["total"]
+    )
     return _money(total or ZERO)
 
 

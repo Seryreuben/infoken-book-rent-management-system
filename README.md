@@ -67,6 +67,14 @@ python src/backend/manage.py expire_requests
 python src/backend/manage.py run_daily_jobs
 ```
 
+**Production cron schedule** (Render/Railway Cron Jobs or Linux/Docker `cron`):
+```cron
+# Every hour (UTC)
+0 * * * * python /app/manage.py expire_requests
+# Daily at 06:00 Africa/Addis_Ababa (03:00 UTC)
+0 3 * * * python /app/manage.py run_daily_jobs
+```
+
 ## API Overview (`/api/v1/`)
 - **Auth & Accounts**: `/auth/register/`, `/auth/login/`, `/auth/refresh/`,
   `/auth/change-password/`, `/auth/me/`, `/departments/`, `/students/`,

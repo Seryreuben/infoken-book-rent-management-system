@@ -15,10 +15,10 @@ from accounts.models import Role
 from common.errors import ApiError
 from notifications.models import NotificationType
 from notifications.services import create_notification
-from rentals.models import Rental
+from rentals.models import Rental, RentalStatus
 from rentals.services import calculate_rental_fees
 
-from .models import Payment, PaymentMethod, PaymentStatus
+from .models import Payment, PaymentMethod, PaymentStatus, Refund
 
 CHAPA_INIT_URL = "https://api.chapa.co/v1/transaction/initialize"
 CHAPA_VERIFY_URL = "https://api.chapa.co/v1/transaction/verify/"
@@ -227,3 +227,45 @@ def get_payment_for_owner(tx_ref, user):
     if payment.rental.student_id != user.id:
         raise ApiError("FORBIDDEN", "Only the rental owner can verify this payment.", 403)
     return payment
+
+
+@transaction.atomic
+def record_cash_refund(payment_id, staff_user, note=""):
+    payment = (
+        Payment.objects.select_for_update()
+        .select_related("rental__student", "rental__book")
+        .filter(pk=payment_id)
+        .first()
+    )
+    if payment is None:
+        raise ApiError("NOT_FOUND", "Payment not found.", 404)
+    if payment.method != PaymentMethod.ONLINE or payment.status != PaymentStatus.SUCCESS:
+        raise ApiError(
+            "INVALID_STATUS", "Only successful online payments can be refunded.", 409
+        )
+    if payment.rental.status not in (RentalStatus.EXPIRED, RentalStatus.CANCELLED):
+        raise ApiError(
+            "INVALID_STATUS",
+            "Only payments for cancelled or expired rentals can be refunded.",
+            409,
+        )
+    if Refund.objects.filter(payment=payment).exists():
+        raise ApiError("INVALID_STATUS", "This payment has already been refunded.", 409)
+
+    refund = Refund.objects.create(
+        payment=payment,
+        amount=payment.amount,
+        refunded_by=staff_user,
+        note=note,
+    )
+    create_notification(
+        user=payment.rental.student,
+        notif_type=NotificationType.PAYMENT,
+        message=(
+            f"Cash refund of {refund.amount:.2f} birr recorded for "
+            f'"{payment.rental.book.title}".'
+        ),
+        rental=payment.rental,
+        also_sms=False,
+    )
+    return refund

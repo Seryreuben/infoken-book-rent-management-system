@@ -38,3 +38,21 @@ class Payment(models.Model):
 
     def __str__(self):
         return f"{self.tx_ref} ({self.status})"
+
+
+class Refund(models.Model):
+    payment = models.OneToOneField(Payment, on_delete=models.PROTECT, related_name="refund")
+    amount = models.DecimalField(max_digits=8, decimal_places=2)
+    refunded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="processed_refunds",
+    )
+    note = models.TextField(blank=True, default="")
+    refunded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-refunded_at", "-id"]
+
+    def __str__(self):
+        return f"Refund for {self.payment.tx_ref} ({self.amount})"

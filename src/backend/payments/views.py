@@ -6,13 +6,19 @@ from rest_framework.views import APIView
 from accounts.permissions import IsActiveUser, IsLenderOrAdmin
 from common.errors import ApiError
 
-from .serializers import CashPaymentSerializer, PaymentSerializer
+from .serializers import (
+    CashPaymentSerializer,
+    PaymentSerializer,
+    RefundCreateSerializer,
+    RefundSerializer,
+)
 from .services import (
     confirm_payment_idempotent,
     create_online_payment,
     get_payment_for_owner,
     list_payments,
     record_cash_payment,
+    record_cash_refund,
     verify_webhook_signature,
     verify_with_chapa,
 )
@@ -79,3 +85,15 @@ class PaymentWebhookView(APIView):
         verified_status = verify_with_chapa(tx_ref, expected_amount=payment.amount)
         confirm_payment_idempotent(tx_ref, verified_status)
         return Response(status=200)
+
+
+class PaymentRefundView(APIView):
+    permission_classes = [IsLenderOrAdmin]
+
+    def post(self, request, pk):
+        serializer = RefundCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        refund = record_cash_refund(
+            pk, request.user, note=serializer.validated_data["note"]
+        )
+        return Response(RefundSerializer(refund).data, status=201)

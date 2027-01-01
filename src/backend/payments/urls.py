@@ -8,4 +8,5 @@ urlpatterns = [
     path("payments/", views.PaymentListView.as_view()),
     path("payments/verify/<str:tx_ref>/", views.PaymentVerifyView.as_view()),
     path("payments/webhook/", views.PaymentWebhookView.as_view()),
+    path("payments/<int:pk>/refund/", views.PaymentRefundView.as_view()),
 ]
