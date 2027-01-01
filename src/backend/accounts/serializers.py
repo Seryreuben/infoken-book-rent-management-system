@@ -3,7 +3,7 @@ from django.db import transaction
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 
-from .models import Department, StudentProfile, User
+from .models import AccountStatus, Department, Role, StudentProfile, User
 
 
 class DepartmentSerializer(serializers.ModelSerializer):
@@ -46,3 +46,35 @@ class RegisterSerializer(serializers.Serializer):
         user = User.objects.create_user(**data)
         StudentProfile.objects.create(user=user, **profile)
         return user
+
+
+class StudentCreateSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=120)
+    id_number = serializers.CharField(
+        max_length=30, validators=[UniqueValidator(User.objects.all())]
+    )
+    phone = serializers.CharField(max_length=20)
+    dorm_block = serializers.CharField(max_length=10)
+    dorm_number = serializers.CharField(max_length=10)
+    department_id = serializers.PrimaryKeyRelatedField(
+        queryset=Department.objects.all(), source="department"
+    )
+
+
+class StudentUpdateSerializer(serializers.Serializer):
+    account_status = serializers.ChoiceField(choices=AccountStatus.choices, required=False)
+    phone = serializers.CharField(max_length=20, required=False)
+    dorm_block = serializers.CharField(max_length=10, required=False)
+    dorm_number = serializers.CharField(max_length=10, required=False)
+    department_id = serializers.PrimaryKeyRelatedField(
+        queryset=Department.objects.all(), source="department", required=False
+    )
+
+
+class StaffCreateSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=120)
+    id_number = serializers.CharField(
+        max_length=30, validators=[UniqueValidator(User.objects.all())]
+    )
+    phone = serializers.CharField(max_length=20)
+    role = serializers.ChoiceField(choices=[Role.LENDER, Role.ADMIN])

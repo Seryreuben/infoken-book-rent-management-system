@@ -1,4 +1,4 @@
-from rest_framework import exceptions, views
+from rest_framework import exceptions
 from rest_framework_simplejwt.exceptions import InvalidToken
 
 
@@ -11,7 +11,9 @@ class ApiError(exceptions.APIException):
 
 
 def exception_handler(exc, context):
-    response = views.exception_handler(exc, context)
+    from rest_framework.views import exception_handler as drf_handler
+
+    response = drf_handler(exc, context)
     if response is None:
         return None
     fields = {}
